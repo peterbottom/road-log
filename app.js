@@ -6,9 +6,16 @@ const RATINGS = ['1 Very bad', '2 Bad', '3 Fair', '4 Good', '5 Very good'];
 const WEATHER = ['Clear', 'Cloudy', 'Rain', 'Heavy rain', 'Fog', 'Smoke', 'Strong wind', 'Frost'];
 const LIGHT = ['Dawn', 'Daylight', 'Dusk', 'Night'];
 const GLARE = ['None', 'Some', 'Severe'];
-const ANIMALS = ['Kangaroo/wallaby', 'Wombat', 'Deer', 'Pig', 'Emu', 'Fox', 'Echidna', 'Cattle', 'Other'];
+const WILD = ['Kangaroo/wallaby', 'Wombat', 'Deer', 'Pig', 'Emu', 'Fox', 'Echidna'];
+const LIVESTOCK = ['Cattle', 'Sheep', 'Goat', 'Horse', 'Dog'];
+const ANIMALS = [...WILD, ...LIVESTOCK, 'Other'];
+const ROCKS = ['None', 'Under 10%', '10-25%', '25-50%', 'Over 50%'];
+const ROCK_SIZE = ['Gravel', 'Fist-size', 'Football-size', 'Boulder'];
+const SWERVES = ['Big potholes/washouts', 'Fallen branches', 'Dead animals', 'Other debris', 'Other'];
+const PEOPLE = ['Pedestrians', 'Cyclists'];
+const SLOW = ['No', 'Slowed right down', 'Had to stop'];
 const TRAFFIC = ['Small vehicles', 'Trucks/buses', 'Motorbikes', 'Farm machinery'];
-const INCIDENTS = ['Tyre blowout', 'Near miss (not wildlife)', 'Rollover', 'Windscreen chip/crack', 'Breakdown', 'Bogged', 'Vehicle damage', 'Other'];
+const INCIDENTS = ['Tyre blowout', 'Hit rock/debris', 'Near miss: pedestrian/cyclist', 'Near miss (not wildlife)', 'Rollover', 'Windscreen chip/crack', 'Breakdown', 'Bogged', 'Vehicle damage', 'Other'];
 const SURFACES = ['Dirt', 'Sealed'];
 const SHIFT = ['No effect', 'Late', 'Missed'];
 
@@ -24,6 +31,7 @@ function newTrip() {
     kind: 'trip', trip, date: today(), start: '', end: '', vehicle: p.vehicle || 'Car',
     kmMode: p.kmMode || 'preset', km: session.user.leg_km, dirtKm: session.user.dirt_km, odoStart: p.odoEnd || '', odoEnd: '',
     rating: p.rating || null, hazards: p.hazards || [], weather: '', light: '', glare: '',
+    rocks: '', rockSize: '', rockWhere: '', swerves: {}, people: {}, peopleSlow: '',
     seen: {}, events: [], traffic: {}, incidents: [], notes: ''
   }};
 }
@@ -31,6 +39,16 @@ const newPast = () => ({id: uuid(), photos: [], data: {kind: 'past', date: '', d
 const blankIncident = () => ({type: '', surface: 'Dirt', cost: '', lost: '', shift: 'No effect', note: ''});
 const blankEvent = () => ({type: 'Near miss', animal: '', surface: 'Dirt', damage: '', reported: '', note: ''});
 
+// Old drafts and entries lack the newer fields.
+function normalize(f) {
+  const d = f.data;
+  d.swerves ||= {}; d.people ||= {}; d.seen ||= {}; d.traffic ||= {}; d.events ||= []; d.incidents ||= []; d.hazards ||= [];
+  d.rocks ??= ''; d.rockSize ??= ''; d.rockWhere ??= ''; d.peopleSlow ??= '';
+  return f;
+}
+// True when a trip has anything at all to report.
+const hasReport = d => !!(sum(d.seen) || (d.events || []).length || sum(d.traffic) || (d.incidents || []).length ||
+  sum(d.swerves) || sum(d.people) || (d.rocks && d.rocks !== 'None') || (d.peopleSlow && d.peopleSlow !== 'No'));
 function keepDraft() { if (form && !form.editing) store.set(draftKey(), form); }
 
 // ---------- small builders ----------
@@ -84,13 +102,15 @@ function tripForm() {
   <div class="card"><h2>Road and conditions</h2>
     <label>Dirt road condition (carried over: check it)</label>${chips('rating', RATINGS, d.rating ? RATINGS[d.rating - 1] : '')}
     <label>Road problems (carried over: check them)</label>${chips('hazards', HAZARDS, d.hazards, true)}
+    <label>Rocks to dodge on the dirt: roughly how much of it?</label>${chips('rocks', ROCKS, d.rocks)}
+    ${d.rocks && d.rocks !== 'None' ? `<label>Worst rock size</label>${chips('rockSize', ROCK_SIZE, d.rockSize)}${field('Where on the road (optional)', 'rockWhere', d.rockWhere, 'placeholder="landmark or how far along"')}` : ''}
     <label>Weather</label>${chips('weather', WEATHER, d.weather)}
     <label>Light</label>${chips('light', LIGHT, d.light)}
     <label>Sun glare</label>${chips('glare', GLARE, d.glare)}
   </div>
-  <button type="button" class="big" data-act="quick">Save: no wildlife, traffic or incidents</button>
+  <button type="button" class="big" data-act="quick">Save: nothing to report</button>
   <p class="mute">Quiet trips matter too. They show how often problems happen.</p>
-  ${section('wild', 'Wildlife', sum(d.seen) + d.events.length, `<h3>Seen (count)</h3>` +
+  ${section('wild', 'Animals', sum(d.seen) + d.events.length, `<h3>Seen (count)</h3>` +
     ANIMALS.map(a => `<div class="counter two"><span>${a}</span>${stepper(`seen|${a}`, d.seen[a], a)}</div>`).join('') +
     `<h3>Near misses and hits</h3><p class="mute">Record each one here, not under Incidents.</p>` +
     d.events.map((x, i) => `<div class="sub">${chips(`events.${i}.type`, ['Near miss', 'Hit'], x.type)}<label>Animal</label>${chips(`events.${i}.animal`, ANIMALS, x.animal)}
@@ -100,6 +120,11 @@ function tripForm() {
       ${field('Notes', `events.${i}.note`, x.note)}
       <button type="button" class="danger wide" data-act="drop" data-list="events" data-i="${i}">Remove</button></div>`).join('') +
     '<button type="button" class="wide" data-act="addEvent">+ Add a near miss or hit</button>')}
+  ${section('people', 'Pedestrians and cyclists', sum(d.people), '<p class="mute">Anywhere on the journey, dirt or sealed.</p>' +
+    PEOPLE.map(t => `<div class="sub"><b>${t}</b><div class="row"><div><label>On dirt</label>${stepper(`people|${t}|dirt`, d.people[t]?.dirt, t + ' on dirt')}</div><div><label>On sealed</label>${stepper(`people|${t}|sealed`, d.people[t]?.sealed, t + ' on sealed road')}</div></div></div>`).join('') +
+    `<label>Did you have to slow right down or stop for them?</label>${chips('peopleSlow', SLOW, d.peopleSlow)}`)}
+  ${section('swerve', 'Swerved around', sum(d.swerves), '<p class="mute">Count each time you had to steer around something (rocks are above).</p>' +
+    SWERVES.map(a => `<div class="counter two"><span>${a}</span>${stepper(`swerves|${a}`, d.swerves[a], a)}</div>`).join(''))}
   ${section('traffic', 'Traffic on the dirt', sum(d.traffic), '<p class="mute">Same way = going your direction. Oncoming = coming towards you.</p>' +
     TRAFFIC.map(t => `<div class="sub"><b>${t}</b><div class="row"><div><label>Same way</label>${stepper(`traffic|${t}|same`, d.traffic[t]?.same, t + ' same way')}</div><div><label>Oncoming</label>${stepper(`traffic|${t}|oncoming`, d.traffic[t]?.oncoming, t + ' oncoming')}</div></div></div>`).join(''))}
   ${section('inc', 'Incidents', d.incidents.length, incidentHTML(d.incidents))}
@@ -140,7 +165,7 @@ function listScreen() {
     const d = e.data, inc = d.incidents.length, ev = (d.events || []).length;
     return `<button type="button" class="item" data-act="edit" data-id="${e.id}"><span><b>${fmtDate(d.date)}</b> ${esc(d.kind === 'past' ? 'Past event' : d.trip)}<br>
       <span class="mute">${isAdmin() ? esc(e.user_name || nameOf(d.user_id)) + ' · ' : ''}${d.kind === 'past' ? esc(d.who) : `${esc(d.start)}–${esc(d.end)} · ${Math.round(kmOf(d) * 10) / 10} km`}</span><br>
-      ${inc ? `<span class="tag bad">${inc} incident</span>` : ''}${ev ? `<span class="tag bad">${ev} wildlife hit/near miss</span>` : ''}${e.edits ? '<span class="tag">edited</span>' : ''}${e.error ? `<span class="tag bad">not synced: ${esc(e.error)}</span>` : ''}</span>
+      ${inc ? `<span class="tag bad">${inc} incident</span>` : ''}${ev ? `<span class="tag bad">${ev} animal hit/near miss</span>` : ''}${e.edits ? '<span class="tag">edited</span>' : ''}${e.error ? `<span class="tag bad">not synced: ${esc(e.error)}</span>` : ''}</span>
       <span class="mute">${e.dirty ? 'on phone' : '✓ sent'}</span></button>`;
   }).join('');
 }
@@ -191,6 +216,7 @@ function render(keepScroll) {
   $('#nav').hidden = $('#sync').hidden = !signedIn;
   if (!signedIn) { $('#main').innerHTML = loginScreen(); return; }
   if (!form) form = store.get(draftKey()) || newTrip();
+  normalize(form);
   const tabs = [['log', 'Log trip'], ['list', isAdmin() ? 'Entries' : 'My entries'], ['reports', 'Reports'], ['more', 'More']];
   $('#nav').innerHTML = tabs.map(([k, t]) => `<button type="button" data-tab="${k}" ${view === k ? 'aria-current="page"' : ''}>${t}</button>`).join('');
   $('#main').innerHTML = view === 'log' ? (form.data.kind === 'past' ? pastForm() : tripForm())
@@ -235,6 +261,7 @@ function problems() {
     if (+d.dirtKm < 0 || +d.dirtKm > kmOf(d)) return 'Dirt km cannot be more than the total km.';
     if (minutesOf(d) > (isCommute(d) ? 360 : 960)) return 'That trip looks too long. Check the times.';
     if (!d.rating) return 'Rate the dirt road (1 to 5).';
+    if (+d.dirtKm > 0 && !d.rocks) return 'Say how much of the dirt had rocks to dodge (or None).';
     if (d.events.some(x => !x.animal)) return 'Choose the animal for each near miss or hit.';
   }
   if (d.incidents.some(x => !x.type)) return 'Choose a type for each incident, or remove it.';
@@ -242,8 +269,8 @@ function problems() {
 }
 function submit(quick) {
   const d = form.data;
-  if (quick && (sum(d.seen) || d.events.length || sum(d.traffic) || d.incidents.length))
-    return showErr('You have wildlife, traffic or incidents entered. Use "Save trip" instead.');
+  if (quick && hasReport(d))
+    return showErr('You have something to report entered (rocks, animals, people, traffic or incidents). Use "Save trip" at the bottom instead.');
   const bad = problems(); if (bad) return showErr(bad);
   if (!d.loggedAt) d.loggedAt = new Date().toISOString();
   if (isAdmin()) d.user_id ||= session.user.id;
@@ -286,7 +313,7 @@ const actions = {
     keepDraft();
     const data = structuredClone(e.data);
     if (isAdmin()) data.user_id = e.user_id;
-    form = {id: e.id, data, photos: [], saved: e.photos || [], editing: true, open: {wild: true, traffic: true, inc: true, photos: true}};
+    form = normalize({id: e.id, data, photos: [], saved: e.photos || [], editing: true, open: {wild: true, traffic: true, inc: true, photos: true, swerve: true, people: true}});
     view = 'log'; render(); return false;
   },
   async viewPhotos() {

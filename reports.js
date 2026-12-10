@@ -17,7 +17,7 @@ const bump = (o, k, n = 1) => { if (n) o[k] = (o[k] || 0) + n; };
 
 function summarise(rows) {
   const s = {town: 0, townKm: 0, townMins: 0, legs: 0, km: 0, dirt: 0, mins: 0, days: new Set(), ratings: 0, rated: 0, glare: 0, severe: 0, hits: 0, near: 0, seen: 0,
-    incidents: 0, cost: 0, lost: 0, late: 0, missed: 0, quiet: 0, later: 0,
+    incidents: 0, cost: 0, lost: 0, late: 0, missed: 0, quiet: 0, later: 0, rockLegs: 0, rockRated: 0, byRocks: {}, byRockSize: {}, bySwerve: {}, byWild: {}, byStock: {}, ped: 0, cyc: 0, pedSealed: 0, cycSealed: 0, slowed: 0, stopped: 0, byPeople: {},
     bySpecies: {}, byEvent: {}, byIncident: {}, byRating: {}, byHazard: {}, byLight: {}, byGlare: {}, byTraffic: {}, byPerson: {}};
   for (const e of rows) {
     const d = e.data;
@@ -36,7 +36,12 @@ function summarise(rows) {
       for (const [a, n] of Object.entries(d.seen)) { bump(s.bySpecies, a, n); s.seen += n; }
       for (const x of d.events) { x.type === 'Hit' ? s.hits++ : s.near++; bump(s.byEvent, `${x.type}: ${x.animal}`); }
       for (const [t, v] of Object.entries(d.traffic)) bump(s.byTraffic, t, (v.same || 0) + (v.oncoming || 0));
-      if (!sum(d.seen) && !d.events.length && !sum(d.traffic) && !d.incidents.length) s.quiet++;
+      if (!hasReport(d)) s.quiet++;
+      if (d.rocks) { s.rockRated++; bump(s.byRocks, d.rocks); if (d.rocks !== 'None') { s.rockLegs++; if (d.rockSize) bump(s.byRockSize, d.rockSize); } }
+      for (const [a, n] of Object.entries(d.swerves || {})) bump(s.bySwerve, a, n);
+      for (const [a, n] of Object.entries(d.seen)) bump(LIVESTOCK.includes(a) ? s.byStock : s.byWild, a, n);
+      for (const t of PEOPLE) { const v = d.people?.[t] || {}; bump(s.byPeople, t + ' on dirt', v.dirt || 0); bump(s.byPeople, t + ' on sealed road', v.sealed || 0); }
+      if (d.peopleSlow === 'Slowed right down') s.slowed++; if (d.peopleSlow === 'Had to stop') s.stopped++;
     }
     for (const x of d.incidents) {
       s.incidents++; bump(s.byIncident, x.type); s.cost += +x.cost || 0; s.lost += +x.lost || 0;
@@ -52,7 +57,7 @@ function bars(title, obj, order) {
   const max = Math.max(...keys.map(k => obj[k]));
   return `<h3>${title}</h3>` + keys.map(k => `<div class="bar"><span>${esc(k)}</span><span><i style="width:${obj[k] / max * 100}%"></i></span><span>${round(obj[k])}</span></div>`).join('');
 }
-// One line of plain text for each incident or wildlife hit / near miss.
+// One line of plain text for each incident or animal hit / near miss.
 function eventRows(rows) {
   const out = [];
   for (const e of rows) {
@@ -77,7 +82,7 @@ function reportsScreen() {
     ${isAdmin() ? `<label>Person</label><select data-r="who" aria-label="Person"><option value="">Everyone</option>${people.map(p => `<option value="${p.id}" ${range.who === p.id ? 'selected' : ''}>${esc(p.name)}</option>`).join('')}</select>` : ''}
     <button type="button" class="primary wide" data-rep="print">Print / save as PDF</button>
     <button type="button" class="wide" data-rep="csvTrips">Spreadsheet: all trips</button>
-    <button type="button" class="wide" data-rep="csvEvents">Spreadsheet: incidents and wildlife</button>
+    <button type="button" class="wide" data-rep="csvEvents">Spreadsheet: incidents and animals</button>
     <button type="button" class="wide" data-rep="photos">Include photos in report</button>
     <p class="mute">Tap the sync button first so the report is current. For the best PDF, use a computer.</p></div>
   <div class="card"><h2>Travel and road report: support workers travelling to Brett</h2>
@@ -86,15 +91,17 @@ function reportsScreen() {
       ${stat(s.legs - s.town, "worker legs to and from Brett's")}${stat(s.days.size, 'days with worker travel')}${stat(round(s.km), 'worker travel km')}${stat(round(s.mins / 60), 'worker travel hours')}
       ${stat(s.town, 'town trips, errands and other')}${stat(round(s.townKm), 'km on those trips')}${stat(round(s.townMins / 60), 'hours on those trips')}${stat(round(s.dirt), 'km on dirt (all trips)')}
       ${stat(s.rated ? round(s.ratings / s.rated) + ' / 5' : '–', 'average dirt road rating (5 is best)')}
-      ${stat(s.incidents, 'vehicle and road incidents')}${stat(s.hits, 'wildlife hits')}${stat(s.near, 'wildlife near misses')}
-      ${stat(s.legs ? round(s.seen / s.legs) : '–', 'animals seen per leg')}${stat(pct(s.glare, s.legs), `legs with sun glare (${s.severe} severe)`)}${stat(pct(s.quiet, s.legs), 'trips with no wildlife, traffic or incidents')}
+      ${stat(s.incidents, 'vehicle and road incidents')}${stat(s.hits, 'animal hits')}${stat(s.near, 'animal near misses')}
+      ${stat(s.legs ? round(s.seen / s.legs) : '–', 'animals seen per leg')}${stat(pct(s.glare, s.legs), `legs with sun glare (${s.severe} severe)`)}${stat(pct(s.quiet, s.legs), 'trips with nothing to report')}
+      ${stat(pct(s.rockLegs, s.rockRated), 'trips with rocks to dodge')}${stat(s.slowed + s.stopped, 'trips slowed or stopped for pedestrians/cyclists')}
       ${stat('$' + round(s.cost), 'recorded incident costs')}${stat(round(s.lost / 60), 'hours lost to incidents')}${stat(`${s.late} / ${s.missed}`, 'shifts late / missed')}
     </div></div>
   <div class="card"><h2>By worker</h2><div class="scroll"><table><tr><th>Worker</th><th>Travel legs</th><th>Travel km</th><th>Travel hours</th><th>Other trips</th><th>Other km</th><th>Other hours</th></tr>
     ${Object.entries(s.byPerson).map(([n, p]) => `<tr><td>${esc(n)}</td><td>${p.legs}</td><td>${round(p.km)}</td><td>${round(p.mins / 60)}</td><td>${p.town}</td><td>${round(p.townKm)}</td><td>${round(p.townMins / 60)}</td></tr>`).join('')}</table></div></div>
   <div class="card"><h2>Charts</h2>
     ${bars('Dirt road rating (number of legs)', s.byRating, RATINGS)}${bars('Road problems (legs reporting)', s.byHazard)}
-    ${bars('Animals seen', s.bySpecies)}${bars('Wildlife hits and near misses', s.byEvent)}${bars('Incidents', s.byIncident)}
+    ${bars('Rocks to dodge: share of the dirt (number of trips)', s.byRocks, ROCKS)}${bars('Worst rock size (trips)', s.byRockSize, ROCK_SIZE)}
+    ${bars('Wildlife seen', s.byWild)}${bars('Livestock and dogs seen', s.byStock)}${bars('Animal hits and near misses', s.byEvent)}${bars('Swerved around', s.bySwerve)}${bars('Pedestrians and cyclists seen', s.byPeople)}${bars('Incidents', s.byIncident)}
     ${bars('Light', s.byLight, LIGHT)}${bars('Sun glare', s.byGlare, GLARE)}${bars('Vehicles met on the dirt', s.byTraffic, TRAFFIC)}</div>
   <div class="card"><h2>Incidents, hits and near misses</h2>
     ${events.length ? `<div class="scroll"><table><tr><th>Date</th><th>Who</th><th>What</th><th>Where</th><th>Detail</th><th>Cost $</th><th>Min lost</th><th>Shift</th></tr>
@@ -118,13 +125,14 @@ const repActions = {
   print() { print(); },
   csvTrips() {
     const head = ['Date', 'Type', 'Worker', 'Trip', 'Start', 'Finish', 'Minutes', 'Km', 'Dirt km', 'Km source', 'Odo start', 'Odo finish', 'Vehicle', 'Road rating (1-5)', 'Road problems', 'Weather', 'Light', 'Glare',
-      ...ANIMALS.map(a => 'Seen: ' + a), 'Wildlife near misses', 'Wildlife hits', ...TRAFFIC.flatMap(t => [t + ' same way', t + ' oncoming']), 'Incidents', 'Notes', 'Recorded', 'First received by server', 'Added later', 'Times edited', 'Photos'];
+      ...ANIMALS.map(a => 'Seen: ' + a), 'Animal near misses', 'Animal hits', ...TRAFFIC.flatMap(t => [t + ' same way', t + ' oncoming']), 'Rocks on dirt', 'Worst rock size', 'Rocks where', ...SWERVES.map(a => 'Swerved: ' + a), ...PEOPLE.flatMap(p => [p + ' on dirt', p + ' on sealed']), 'Slowed/stopped for pedestrians or cyclists', 'Incidents', 'Notes', 'Recorded', 'First received by server', 'Added later', 'Times edited', 'Photos'];
     csv(`road-log-trips-${today()}.csv`, [head, ...reportRows().map(e => {
       const d = e.data, t = d.kind === 'trip';
       return [d.date, t ? 'Trip' : 'Past event', t ? (e.user_name || nameOf(e.user_id)) : d.who, d.trip, d.start, d.end, t ? minutesOf(d) : '', t ? round(kmOf(d)) : '', d.dirtKm,
         t ? (d.kmMode === 'odo' ? 'Odometer' : 'Usual distance') : '', d.kmMode === 'odo' ? d.odoStart : '', d.kmMode === 'odo' ? d.odoEnd : '', d.vehicle, d.rating, (d.hazards || []).join('; '), d.weather, d.light, d.glare,
         ...ANIMALS.map(a => t ? d.seen[a] || 0 : ''), t ? d.events.filter(x => x.type !== 'Hit').length : '', t ? d.events.filter(x => x.type === 'Hit').length : '',
         ...TRAFFIC.flatMap(k => t ? [d.traffic[k]?.same || 0, d.traffic[k]?.oncoming || 0] : ['', '']),
+        d.rocks, d.rockSize, d.rockWhere, ...SWERVES.map(a => t ? d.swerves?.[a] || 0 : ''), ...PEOPLE.flatMap(p => t ? [d.people?.[p]?.dirt || 0, d.people?.[p]?.sealed || 0] : ['', '']), d.peopleSlow,
         d.incidents.map(x => x.type).join('; '), d.notes, d.loggedAt, e.created_at, addedLater(e) ? 'Yes' : 'No', e.edits || 0, (e.photos || []).length];
     })]);
   },
