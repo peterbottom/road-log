@@ -99,14 +99,15 @@ function logbookHTML(rows) {
 // ---------- ATO logbook ----------
 const PURPOSE = {"To Brett's": ["Travel to client's property to provide support", "Client's property"],
   "Home from Brett's": ["Travel home from client's property after support work", 'Home'],
-  'Town trip with Brett': ['Drive client to town (support work)', 'Town'], 'Errand for Brett': ['Errand for client (support work)', ''], 'Other': ['Other work trip', '']};
+  'Town trip with Brett': ['Drive client to town (support work)', 'Town'], 'Errand for Brett': ['Errand for client (support work)', ''], 'Fuel/service': ['Refuel or service the work vehicle', 'Service station / workshop'],
+  'Another client': ['Travel to another client (support work)', ''], 'Other': ['Other work trip', '']};
 const destOf = d => {
   let s = PURPOSE[d.trip]?.[1] || ''; const n = (d.notes || '').trim();
   if (n && !(d.trip === TRIPS[0] || d.trip === TRIPS[1])) s += (s ? ': ' : '') + n;
   if (d.errand) s += (s ? ', ' : '') + 'via ' + (d.errandWhere || 'errand') + ' (errand for client)';
   return s;
 };
-const atoDefaultTypes = [TRIPS[0], TRIPS[1], TRIPS[2], TRIPS[3]];
+const atoDefaultTypes = TRIPS.slice(0, 6);
 const atoTypes = () => store.get('ato_types', atoDefaultTypes);
 const odoOK = d => d.kind === 'trip' && d.kmMode === 'odo' && d.odoStart !== '' && +d.odoEnd > +d.odoStart;
 const addDays = (s, n) => { const d = new Date(s + 'T00:00:00'); d.setDate(d.getDate() + n); return today(d); };

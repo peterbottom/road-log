@@ -1,5 +1,5 @@
 'use strict';
-const TRIPS = ["To Brett's", "Home from Brett's", "Town trip with Brett", "Errand for Brett", "Other"];
+const TRIPS = ["To Brett's", "Home from Brett's", "Town trip with Brett", "Errand for Brett", "Fuel/service", "Another client", "Other"];
 const VEHICLES = ['Car', 'SUV', 'Ute', 'Van', 'Motorbike'];
 const HAZARDS = ['Corrugations', 'Potholes', 'Washouts', 'Mud', 'Dust', 'Fallen trees', 'Water over road', 'Stock on road', 'Recently graded'];
 const RATINGS = ['1 Very bad', '2 Bad', '3 Fair', '4 Good', '5 Very good'];
