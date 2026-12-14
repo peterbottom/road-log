@@ -31,7 +31,7 @@ function newTrip() {
     kind: 'trip', trip, date: today(), start: '', end: '', vehicle: p.vehicle || 'Car',
     kmMode: p.kmMode || 'preset', km: session.user.leg_km, dirtKm: session.user.dirt_km, odoStart: p.odoEnd || '', odoEnd: '',
     rating: p.rating || null, hazards: p.hazards || [], weather: '', light: '', glare: '',
-    rocks: '', rockSize: '', rockWhere: '', swerves: {}, people: {}, peopleSlow: '',
+    errand: false, errandWhere: '', rocks: '', rockSize: '', rockWhere: '', swerves: {}, people: {}, peopleSlow: '',
     seen: {}, events: [], traffic: {}, incidents: [], notes: ''
   }};
 }
@@ -43,7 +43,7 @@ const blankEvent = () => ({type: 'Near miss', animal: '', surface: 'Dirt', damag
 function normalize(f) {
   const d = f.data;
   d.swerves ||= {}; d.people ||= {}; d.seen ||= {}; d.traffic ||= {}; d.events ||= []; d.incidents ||= []; d.hazards ||= [];
-  d.rocks ??= ''; d.rockSize ??= ''; d.rockWhere ??= ''; d.peopleSlow ??= '';
+  d.errand ??= false; d.errandWhere ??= ''; d.rocks ??= ''; d.rockSize ??= ''; d.rockWhere ??= ''; d.peopleSlow ??= '';
   return f;
 }
 // True when a trip has anything at all to report.
@@ -90,6 +90,8 @@ function tripForm() {
   ${form.editing ? `<div class="card"><b>Editing a saved entry.</b> The old version is kept. <button type="button" data-act="cancel">Cancel</button></div>` : ''}
   <div class="card">${whoHTML()}
     ${chips('trip', TRIPS, d.trip)}
+    ${isCommute(d) ? `<div class="chips" style="margin-top:8px"><button type="button" data-act="toggleErrand" aria-pressed="${!!d.errand}">Errand on the way</button></div>
+      ${d.errand ? field('Where (shop or place)', 'errandWhere', d.errandWhere, 'placeholder="e.g. Bunnings, chemist"') : ''}` : ''}
     ${field('Date', 'date', d.date, `type="date" max="${today()}"`)}
     <div class="row">${field('Start', 'start', d.start, 'type="time"')}<button type="button" class="auto primary" data-act="start">Start now</button></div>
     <div class="row">${field('Finish', 'end', d.end, 'type="time"')}<button type="button" class="auto primary" data-act="stop">Stop now</button></div>
@@ -165,7 +167,7 @@ function listScreen() {
     const d = e.data, inc = d.incidents.length, ev = (d.events || []).length;
     return `<button type="button" class="item" data-act="edit" data-id="${e.id}"><span><b>${fmtDate(d.date)}</b> ${esc(d.kind === 'past' ? 'Past event' : d.trip)}<br>
       <span class="mute">${isAdmin() ? esc(e.user_name || nameOf(d.user_id)) + ' · ' : ''}${d.kind === 'past' ? esc(d.who) : `${esc(d.start)}–${esc(d.end)} · ${Math.round(kmOf(d) * 10) / 10} km`}</span><br>
-      ${inc ? `<span class="tag bad">${inc} incident</span>` : ''}${ev ? `<span class="tag bad">${ev} animal hit/near miss</span>` : ''}${e.edits ? '<span class="tag">edited</span>' : ''}${e.error ? `<span class="tag bad">not synced: ${esc(e.error)}</span>` : ''}</span>
+      ${inc ? `<span class="tag bad">${inc} incident</span>` : ''}${ev ? `<span class="tag bad">${ev} animal hit/near miss</span>` : ''}${d.errand ? '<span class="tag">errand on the way</span>' : ''}${e.edits ? '<span class="tag">edited</span>' : ''}${e.error ? `<span class="tag bad">not synced: ${esc(e.error)}</span>` : ''}</span>
       <span class="mute">${e.dirty ? 'on phone' : '✓ sent'}</span></button>`;
   }).join('');
 }
@@ -260,6 +262,7 @@ function problems() {
     if (d.kmMode !== 'odo' && !(+d.km > 0)) return 'Add the kilometres.';
     if (+d.dirtKm < 0 || +d.dirtKm > kmOf(d)) return 'Dirt km cannot be more than the total km.';
     if (minutesOf(d) > (isCommute(d) ? 360 : 960)) return 'That trip looks too long. Check the times.';
+    if (isCommute(d) && d.errand && !d.errandWhere.trim()) return 'Say where the errand was (shop or place).';
     if (!d.rating) return 'Rate the dirt road (1 to 5).';
     if (+d.dirtKm > 0 && !d.rocks) return 'Say how much of the dirt had rocks to dodge (or None).';
     if (d.events.some(x => !x.animal)) return 'Choose the animal for each near miss or hit.';
@@ -272,6 +275,7 @@ function submit(quick) {
   if (quick && hasReport(d))
     return showErr('You have something to report entered (rocks, animals, people, traffic or incidents). Use "Save trip" at the bottom instead.');
   const bad = problems(); if (bad) return showErr(bad);
+  if (d.kind === 'trip' && !isCommute(d)) { d.errand = false; d.errandWhere = ''; }
   if (!d.loggedAt) d.loggedAt = new Date().toISOString();
   if (isAdmin()) d.user_id ||= session.user.id;
   const old = getEntries().find(e => e.id === form.id);
@@ -291,6 +295,7 @@ function submit(quick) {
 function showErr(msg) { const el = $('#formErr'); el.textContent = msg; el.scrollIntoView({block: 'center'}); }
 
 const actions = {
+  toggleErrand() { form.data.errand = !form.data.errand; },
   start() { form.data.date = today(); form.data.start = nowTime(); toast('Trip started. Put the phone away and drive safe.'); },
   stop() { form.data.end = nowTime(); },
   addEvent() { form.data.events.push(blankEvent()); },
