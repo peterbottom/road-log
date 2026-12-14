@@ -1,5 +1,5 @@
 'use strict';
-let range = null, reportPhotos = {}, reportMode = 'summary';
+let range = null, reportPhotos = {}, reportMode = 'summary', atoVehicle = '';
 
 function reportRows() {
   range ||= {from: '', to: '', who: ''};
@@ -95,24 +95,112 @@ function logbookHTML(rows) {
     ${L.skipped ? `<p class="mute">${L.skipped} trip(s) in this period used a typed or usual distance and are not listed here.</p>` : ''}
     <p style="margin-top:28px">Signed: ______________________________ &nbsp; Date: ______________</p></div>`;
 }
+// ---------- ATO logbook ----------
+const PURPOSE = {"To Brett's": ["Travel to client's property to provide support", "Client's property"],
+  "Home from Brett's": ["Travel home from client's property after support work", 'Home'],
+  'Town trip with Brett': ['Drive client to town (support work)', 'Town'], 'Errand for Brett': ['Errand for client (support work)', ''], 'Other': ['Other work trip', '']};
+const destOf = d => (PURPOSE[d.trip]?.[1] || '') + ((d.notes || '').trim() && !(d.trip === TRIPS[0] || d.trip === TRIPS[1]) ? ((PURPOSE[d.trip]?.[1] ? ': ' : '') + d.notes.trim()) : '');
+const atoDefaultTypes = [TRIPS[0], TRIPS[1], TRIPS[2], TRIPS[3]];
+const atoTypes = () => store.get('ato_types', atoDefaultTypes);
+const odoOK = d => d.kind === 'trip' && d.kmMode === 'odo' && d.odoStart !== '' && +d.odoEnd > +d.odoStart;
+const addDays = (s, n) => { const d = new Date(s + 'T00:00:00'); d.setDate(d.getDate() + n); return today(d); };
+const byDate = (a, b) => (a.data.date + (a.data.start || '')).localeCompare(b.data.date + (b.data.start || ''));
+
+function atoData() {
+  const pid = isAdmin() ? range.who : session.user.id;
+  if (!pid) return {needPerson: true};
+  const trips = getEntries().filter(e => !e.deleted && e.data.kind === 'trip' && e.user_id === pid);
+  const odo = trips.filter(e => odoOK(e.data));
+  const vehicles = [...new Set(odo.map(e => e.data.vehicle))].sort();
+  if (!vehicles.length) return {pid, vehicles};
+  const vehicle = vehicles.includes(atoVehicle) ? atoVehicle : vehicles[0];
+  const S = store.get('ato', {})[`${pid}|${vehicle}`] || {};
+  const first = odo.filter(e => e.data.vehicle === vehicle).sort(byDate)[0].data.date;
+  const from = S.from || first, to = S.to || addDays(from, 83);
+  const days = Math.round((new Date(to + 'T00:00:00') - new Date(from + 'T00:00:00')) / 864e5) + 1;
+  const types = atoTypes();
+  const inPeriod = trips.filter(e => e.data.date >= from && e.data.date <= to && e.data.vehicle === vehicle && types.includes(e.data.trip));
+  const biz = inPeriod.filter(e => odoOK(e.data)).sort(byDate);
+  const notOdo = inPeriod.length - biz.length;
+  const num = v => (v === undefined || v === '' || isNaN(v)) ? null : +v;
+  const oS = num(S.odoStart), oE = num(S.odoEnd);
+  const bizKm = biz.reduce((a, e) => a + kmOf(e.data), 0);
+  const total = oS !== null && oE !== null && oE > oS ? oE - oS : null;
+  const pct = total ? bizKm / total * 100 : null;
+  const w = [];
+  if (days < 84) w.push(`The period is ${days} days. The ATO needs at least 12 continuous weeks (84 days).`);
+  if (oS === null || oE === null) w.push('Enter the odometer reading at the start and end of the period to get the business-use percentage.');
+  else if (oE <= oS) w.push('The odometer at the end must be higher than at the start.');
+  else {
+    if (bizKm > total) w.push('Business km is more than the total km. Check the odometer readings.');
+    const out = biz.filter(e => +e.data.odoStart < oS || +e.data.odoEnd > oE).length;
+    if (out) w.push(`${out} trip(s) have odometer readings outside the period's start and end readings.`);
+  }
+  if (notOdo) w.push(`${notOdo} trip(s) in this period used a typed or usual distance, so they are not listed. The ATO wants the odometer reading at the start and end of every journey.`);
+  const noDest = biz.filter(e => e.data.trip !== TRIPS[0] && e.data.trip !== TRIPS[1] && !(e.data.notes || '').trim()).length;
+  if (noDest) w.push(`${noDest} town trip(s), errand(s) or other trip(s) have no destination written in Notes. Open the entry from the entries list and add it.`);
+  const byPurpose = {};
+  for (const e of biz) { const p = PURPOSE[e.data.trip][0]; byPurpose[p] = (byPurpose[p] || 0) + kmOf(e.data); }
+  return {pid, vehicles, vehicle, name: nameOf(pid), rego: S.rego || '', from, to, days, weeks: round(days / 7), types, biz, bizKm, oS, oE, total, pct, w, byPurpose};
+}
+function atoHTML() {
+  const A = atoData();
+  const card = t => `<div class="card"><h2>ATO logbook</h2><p>${t}</p></div>`;
+  if (A.needPerson) return card('Choose a person above. A logbook belongs to one worker and one car.');
+  if (!A.vehicle) return card('No trips with odometer readings yet. Choose "Odometer" under "Kilometres from" on the trip form for every trip you want in the logbook.');
+  const f = (label, key, val, attrs = '') => `<div><label>${label}</label><input data-a="${key}" value="${esc(val ?? '')}" aria-label="${label}" ${attrs}></div>`;
+  return `<div class="card noprint"><h2>ATO logbook setup</h2>
+    <p class="mute">For sole traders and partnerships claiming car expenses. It is a record, not tax advice. Whether a trip counts as business travel (for example home to a client) depends on your situation: check with a tax agent or the ATO.</p>
+    <label>Car</label><select data-a="vehicle" aria-label="Car">${A.vehicles.map(v => `<option ${v === A.vehicle ? 'selected' : ''}>${esc(v)}</option>`).join('')}</select>
+    ${f('Registration or description (optional)', 'rego', A.rego)}
+    <div class="row">${f('Logbook starts', 'from', A.from, 'type="date"')}${f('Logbook ends', 'to', A.to, 'type="date"')}</div>
+    <div class="row">${f('Odometer at start of period', 'odoStart', A.oS, 'type="number" inputmode="decimal"')}${f('Odometer at end of period', 'odoEnd', A.oE, 'type="number" inputmode="decimal"')}</div>
+    <p class="mute">Those two readings include private driving, so type them in yourself: the reading when the period began and the reading at its end. Also note your odometer on 1 July and 30 June each year.</p>
+    <label>Which trips count as business travel?</label>
+    <div class="chips">${TRIPS.map(t => `<button type="button" data-rep="atoType" data-v="${esc(t)}" aria-pressed="${A.types.includes(t)}">${esc(t)}</button>`).join('')}</div>
+    ${A.w.map(x => `<p class="err">⚠ ${esc(x)}</p>`).join('')}</div>
+  <div class="card"><h2>Motor vehicle logbook</h2>
+    <p class="mute">ATO logbook method. One car, one worker, prepared ${fmtDate(today())} from Road Log entries.</p>
+    <div class="stats">
+      <div class="stat"><b>${esc(A.name)}</b>Worker</div><div class="stat"><b>${esc(A.vehicle)}${A.rego ? ' ' + esc(A.rego) : ''}</b>Car</div>
+      <div class="stat"><b>${fmtDate(A.from)} to ${fmtDate(A.to)}</b>${A.days} days (${A.weeks} weeks)</div>
+      <div class="stat"><b>${A.oS ?? '–'}</b>Odometer at start</div><div class="stat"><b>${A.oE ?? '–'}</b>Odometer at end</div>
+      <div class="stat"><b>${A.total ?? '–'}</b>Total km in period</div><div class="stat"><b>${round(A.bizKm)}</b>Business km</div>
+      <div class="stat"><b>${A.total === null ? '–' : round(A.total - A.bizKm)}</b>Private / other km</div><div class="stat"><b>${A.pct === null ? '–' : round(A.pct) + '%'}</b>Business-use percentage</div></div>
+    <p class="mute">Business-use percentage = business km ÷ total km × 100.</p>
+    ${A.biz.length ? `<div class="scroll"><table><tr><th>Date</th><th>Purpose</th><th>Destination / details</th><th>Odometer start</th><th>Odometer end</th><th>Km</th></tr>
+      ${A.biz.map(e => { const d = e.data; return `<tr><td>${fmtDate(d.date)}${addedLater(e) ? ' *' : ''}</td><td>${esc(PURPOSE[d.trip][0])}</td><td>${esc(destOf(d))}</td><td>${esc(d.odoStart)}</td><td>${esc(d.odoEnd)}</td><td>${round(kmOf(d))}</td></tr>`; }).join('')}
+      <tr><th colspan="5">Total business km</th><th>${round(A.bizKm)}</th></tr></table></div>
+      <h3>By purpose</h3>${Object.entries(A.byPurpose).map(([p, km]) => `<p>${esc(p)}: <b>${round(km)} km</b></p>`).join('')}
+      ${A.biz.some(addedLater) ? '<p class="mute">* entered more than two days after the trip.</p>' : ''}` : '<p>No odometer trips in this period for the trip types selected.</p>'}
+    <p class="mute">Prepared from the worker's own entries in the Road Log app. Keep this logbook and your odometer records for 5 years from lodging the tax return it supports.</p>
+    <p style="margin-top:28px">Signed: ______________________________ &nbsp; Date: ______________</p></div>`;
+}
+document.addEventListener('change', ev => {
+  const k = ev.target.dataset?.a; if (!k) return;
+  if (k === 'vehicle') { atoVehicle = ev.target.value; render(true); return; }
+  const A = atoData(), all = store.get('ato', {}), key = `${A.pid}|${A.vehicle}`;
+  all[key] = {from: A.from, to: A.to, ...(all[key] || {}), [k]: ev.target.value}; store.set('ato', all); render(true);
+});
 function reportsScreen() {
   const rows = reportRows(), s = summarise(rows), events = eventRows(rows);
   const stat = (v, label) => `<div class="stat"><b>${v}</b>${label}</div>`;
   const pct = (n, of) => of ? Math.round(n / of * 100) + '%' : '–';
   const span = rows.length ? `${fmtDate(range.from || rows[0].data.date)} to ${fmtDate(range.to || rows.at(-1).data.date)}` : 'no entries';
   const trips = rows.filter(e => e.data.kind === 'trip');
-  return `<div class="card noprint"><div class="row">
+  return `<div class="card noprint">${reportMode === 'ato' ? '' : `<div class="row">
       <div><label>From</label><input type="date" data-r="from" value="${range.from}" aria-label="From"></div>
-      <div><label>To</label><input type="date" data-r="to" value="${range.to}" aria-label="To"></div></div>
+      <div><label>To</label><input type="date" data-r="to" value="${range.to}" aria-label="To"></div></div>`}
     ${isAdmin() ? `<label>Person</label><select data-r="who" aria-label="Person"><option value="">Everyone</option>${people.map(p => `<option value="${p.id}" ${range.who === p.id ? 'selected' : ''}>${esc(p.name)}</option>`).join('')}</select>` : ''}
     <button type="button" class="primary wide" data-rep="print">Print / save as PDF</button>
-    <button type="button" class="wide" data-rep="${reportMode === 'log' ? 'summary' : 'log'}">${reportMode === 'log' ? 'Back to the full report' : 'Kilometre logbook (odometer trips)'}</button>
-    ${reportMode === 'log' ? '<button type="button" class="wide" data-rep="csvLog">Spreadsheet: kilometre logbook</button>' : ''}
+    ${reportMode !== 'summary' ? '<button type="button" class="wide" data-rep="summary">Back to the full report</button>' : ''}
+    ${reportMode !== 'log' ? '<button type="button" class="wide" data-rep="log">Kilometre logbook (odometer trips)</button>' : '<button type="button" class="wide" data-rep="csvLog">Spreadsheet: kilometre logbook</button>'}
+    ${reportMode !== 'ato' ? '<button type="button" class="wide" data-rep="ato">ATO logbook (business-use %)</button>' : '<button type="button" class="wide" data-rep="csvAto">Spreadsheet: ATO logbook</button>'}
     <button type="button" class="wide" data-rep="csvTrips">Spreadsheet: all trips</button>
     <button type="button" class="wide" data-rep="csvEvents">Spreadsheet: incidents and animals</button>
     <button type="button" class="wide" data-rep="photos">Include photos in report</button>
     <p class="mute">Tap the sync button first so the report is current. For the best PDF, use a computer.</p></div>
-  ${reportMode === 'log' ? logbookHTML(rows) : `<div class="card"><h2>Travel and road report: support workers travelling to Brett</h2>
+  ${reportMode === 'log' ? logbookHTML(rows) : reportMode === 'ato' ? atoHTML() : `<div class="card"><h2>Travel and road report: support workers travelling to Brett</h2>
     <p class="mute">Period: ${span}. Prepared ${fmtDate(today())}${isAdmin() ? '' : ' (your entries only)'}.${pendingCount() ? ` Includes ${pendingCount()} entries not yet sent.` : ''}</p>
     <div class="stats">
       ${stat(s.legs - s.town, "worker legs to and from Brett's")}${stat(s.days.size, 'days with worker travel')}${stat(round(s.km), 'worker travel km')}${stat(round(s.mins / 60), 'worker travel hours')}
@@ -151,6 +239,20 @@ function csv(name, rows) {
 const repActions = {
   print() { print(); },
   log() { reportMode = 'log'; render(true); },
+  ato() { reportMode = 'ato'; render(true); },
+  atoType(b) {
+    const set = new Set(atoTypes()); set.has(b.dataset.v) ? set.delete(b.dataset.v) : set.add(b.dataset.v);
+    store.set('ato_types', [...set]); render(true);
+  },
+  csvAto() {
+    const A = atoData(); if (!A.biz) return toast('Choose a person and a vehicle first');
+    csv(`ato-logbook-${today()}.csv`, [['ATO motor vehicle logbook (prepared from Road Log entries)'], ['Worker', A.name], ['Vehicle', A.vehicle + (A.rego ? ' ' + A.rego : '')],
+      ['Logbook period', A.from, A.to, `${A.weeks} weeks`], ['Odometer at start of period', A.oS ?? ''], ['Odometer at end of period', A.oE ?? ''], ['Total km in period', A.total ?? ''],
+      ['Business km', round(A.bizKm)], ['Private / other km', A.total === null ? '' : round(A.total - A.bizKm)], ['Business-use percentage', A.pct === null ? '' : round(A.pct)], [],
+      ['Date', 'Purpose', 'Destination / details', 'Odometer start', 'Odometer end', 'Km'],
+      ...A.biz.map(e => [e.data.date, PURPOSE[e.data.trip][0], destOf(e.data), e.data.odoStart, e.data.odoEnd, round(kmOf(e.data))]),
+      ['Total business km', '', '', '', '', round(A.bizKm)]]);
+  },
   summary() { reportMode = 'summary'; render(true); },
   csvLog() {
     const L = logbookData(reportRows());
@@ -184,5 +286,5 @@ const repActions = {
     } catch { toast('Photos need reception'); }
   }
 };
-document.addEventListener('click', ev => { const b = ev.target.closest('[data-rep]'); if (b) repActions[b.dataset.rep](); });
+document.addEventListener('click', ev => { const b = ev.target.closest('[data-rep]'); if (b) repActions[b.dataset.rep](b); });
 document.addEventListener('change', ev => { const k = ev.target.dataset?.r; if (k) { range[k] = ev.target.value; reportPhotos = {}; render(true); } });
