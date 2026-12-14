@@ -1,5 +1,5 @@
 'use strict';
-let range = null, reportPhotos = {};
+let range = null, reportPhotos = {}, reportMode = 'summary';
 
 function reportRows() {
   range ||= {from: '', to: '', who: ''};
@@ -70,6 +70,31 @@ function eventRows(rows) {
   return out;
 }
 
+// Kilometre logbook: only trips where the odometer was used.
+function logbookData(rows) {
+  const trips = rows.filter(e => e.data.kind === 'trip');
+  const odo = trips.filter(e => e.data.kmMode === 'odo' && +e.data.odoEnd > +e.data.odoStart && e.data.odoStart !== '');
+  const showWho = isAdmin() && !range.who;
+  odo.sort((a, b) => (showWho ? (a.user_name || '').localeCompare(b.user_name || '') : 0) || (a.data.date + (a.data.start || '')).localeCompare(b.data.date + (b.data.start || '')));
+  const byVehicle = {}; let total = 0;
+  for (const e of odo) { const km = kmOf(e.data); total += km; byVehicle[e.data.vehicle] = (byVehicle[e.data.vehicle] || 0) + km; }
+  const who = isAdmin() ? (range.who ? nameOf(range.who) : 'All workers') : session.user.name;
+  return {odo, skipped: trips.length - odo.length, byVehicle, total, showWho, who};
+}
+function logbookHTML(rows) {
+  const L = logbookData(rows);
+  const span = L.odo.length ? `${fmtDate(range.from || L.odo.map(e => e.data.date).sort()[0])} to ${fmtDate(range.to || L.odo.map(e => e.data.date).sort().at(-1))}` : 'no odometer trips';
+  const head = [...(L.showWho ? ['Worker'] : []), 'Date', 'Vehicle', 'Trip', 'Start', 'Finish', 'Odometer start', 'Odometer finish', 'Km'];
+  return `<div class="card"><h2>Kilometre logbook: ${esc(L.who)}</h2>
+    <p class="mute">Period: ${span}. Prepared ${fmtDate(today())}. Trips where the odometer was used.${pendingCount() ? ` Includes ${pendingCount()} entries not yet sent.` : ''}</p>
+    ${L.odo.length ? `<div class="scroll"><table><tr>${head.map(h => `<th>${h}</th>`).join('')}</tr>
+      ${L.odo.map(e => { const d = e.data; return `<tr>${L.showWho ? `<td>${esc(e.user_name)}</td>` : ''}<td>${fmtDate(d.date)}</td><td>${esc(d.vehicle)}</td><td>${esc(d.trip)}</td><td>${esc(d.start)}</td><td>${esc(d.end)}</td><td>${esc(d.odoStart)}</td><td>${esc(d.odoEnd)}</td><td>${round(kmOf(d))}</td></tr>`; }).join('')}
+      <tr><th colspan="${head.length - 1}">Total</th><th>${round(L.total)}</th></tr></table></div>
+      <h3>By vehicle</h3>${Object.entries(L.byVehicle).map(([v, km]) => `<p>${esc(v)}: <b>${round(km)} km</b></p>`).join('')}`
+      : '<p>No trips with odometer readings in this period. Choose "Odometer" under "Kilometres from" on the trip form.</p>'}
+    ${L.skipped ? `<p class="mute">${L.skipped} trip(s) in this period used a typed or usual distance and are not listed here.</p>` : ''}
+    <p style="margin-top:28px">Signed: ______________________________ &nbsp; Date: ______________</p></div>`;
+}
 function reportsScreen() {
   const rows = reportRows(), s = summarise(rows), events = eventRows(rows);
   const stat = (v, label) => `<div class="stat"><b>${v}</b>${label}</div>`;
@@ -81,11 +106,13 @@ function reportsScreen() {
       <div><label>To</label><input type="date" data-r="to" value="${range.to}" aria-label="To"></div></div>
     ${isAdmin() ? `<label>Person</label><select data-r="who" aria-label="Person"><option value="">Everyone</option>${people.map(p => `<option value="${p.id}" ${range.who === p.id ? 'selected' : ''}>${esc(p.name)}</option>`).join('')}</select>` : ''}
     <button type="button" class="primary wide" data-rep="print">Print / save as PDF</button>
+    <button type="button" class="wide" data-rep="${reportMode === 'log' ? 'summary' : 'log'}">${reportMode === 'log' ? 'Back to the full report' : 'Kilometre logbook (odometer trips)'}</button>
+    ${reportMode === 'log' ? '<button type="button" class="wide" data-rep="csvLog">Spreadsheet: kilometre logbook</button>' : ''}
     <button type="button" class="wide" data-rep="csvTrips">Spreadsheet: all trips</button>
     <button type="button" class="wide" data-rep="csvEvents">Spreadsheet: incidents and animals</button>
     <button type="button" class="wide" data-rep="photos">Include photos in report</button>
     <p class="mute">Tap the sync button first so the report is current. For the best PDF, use a computer.</p></div>
-  <div class="card"><h2>Travel and road report: support workers travelling to Brett</h2>
+  ${reportMode === 'log' ? logbookHTML(rows) : `<div class="card"><h2>Travel and road report: support workers travelling to Brett</h2>
     <p class="mute">Period: ${span}. Prepared ${fmtDate(today())}${isAdmin() ? '' : ' (your entries only)'}.${pendingCount() ? ` Includes ${pendingCount()} entries not yet sent.` : ''}</p>
     <div class="stats">
       ${stat(s.legs - s.town, "worker legs to and from Brett's")}${stat(s.days.size, 'days with worker travel')}${stat(round(s.km), 'worker travel km')}${stat(round(s.mins / 60), 'worker travel hours')}
@@ -109,7 +136,7 @@ function reportsScreen() {
     <div class="thumbs">${rows.flatMap(e => (reportPhotos[e.id] || []).map(src => `<figure><img src="${esc(src)}" alt="photo"><figcaption class="mute">${fmtDate(e.data.date)}</figcaption></figure>`)).join('')}</div></div>
   <div class="card"><h2>About these records</h2>
     <p>Entries are made by the workers in a phone app, usually at the end of a trip. Distances are odometer readings or each worker's usual leg distance (${trips.filter(e => e.data.kmMode === 'odo').length} of ${trips.length} trip legs by odometer). Road ratings are the worker's own judgement. Changes to saved entries keep the earlier version.</p>
-    <p>* marks an entry recorded more than two days after the event, or a past event added from memory or other records (${s.later} in this period).</p></div>`;
+    <p>* marks an entry recorded more than two days after the event, or a past event added from memory or other records (${s.later} in this period).</p></div>`}`;
 }
 
 function csv(name, rows) {
@@ -123,6 +150,14 @@ function csv(name, rows) {
 }
 const repActions = {
   print() { print(); },
+  log() { reportMode = 'log'; render(true); },
+  summary() { reportMode = 'summary'; render(true); },
+  csvLog() {
+    const L = logbookData(reportRows());
+    csv(`km-logbook-${today()}.csv`, [[...(L.showWho ? ['Worker'] : []), 'Date', 'Vehicle', 'Trip', 'Start', 'Finish', 'Odometer start', 'Odometer finish', 'Km'],
+      ...L.odo.map(e => { const d = e.data; return [...(L.showWho ? [e.user_name] : []), d.date, d.vehicle, d.trip, d.start, d.end, d.odoStart, d.odoEnd, round(kmOf(d))]; }),
+      [...(L.showWho ? [''] : []), 'Total', '', '', '', '', '', '', round(L.total)]]);
+  },
   csvTrips() {
     const head = ['Date', 'Type', 'Worker', 'Trip', 'Start', 'Finish', 'Minutes', 'Km', 'Dirt km', 'Km source', 'Odo start', 'Odo finish', 'Vehicle', 'Road rating (1-5)', 'Road problems', 'Weather', 'Light', 'Glare',
       ...ANIMALS.map(a => 'Seen: ' + a), 'Animal near misses', 'Animal hits', ...TRAFFIC.flatMap(t => [t + ' same way', t + ' oncoming']), 'Rocks on dirt', 'Worst rock size', 'Rocks where', ...SWERVES.map(a => 'Swerved: ' + a), ...PEOPLE.flatMap(p => [p + ' on dirt', p + ' on sealed']), 'Slowed/stopped for pedestrians or cyclists', 'Incidents', 'Notes', 'Recorded', 'First received by server', 'Added later', 'Times edited', 'Photos'];
